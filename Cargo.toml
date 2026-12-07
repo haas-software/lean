@@ -16,6 +16,7 @@ members = [
     "leans3",
     "leans3http",
     "leanh2",
+    "leanws",
 ]
 
 [workspace.package]

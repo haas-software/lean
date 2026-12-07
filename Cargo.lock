@@ -67,3 +67,10 @@ version = "3.2.3"
 dependencies = [
  "leancrypto",
 ]
+
+[[package]]
+name = "leanws"
+version = "3.2.3"
+dependencies = [
+ "leancrypto",
+]
