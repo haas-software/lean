@@ -1,8 +1,8 @@
 # KAM — the frozen network profile
 
 This document fixes the scope of the network crates of lean v3: `leannet`,
-`leandhcp`, `leantls`, `leanhttp`, `leanhttps`, `leans3`, `leans3http` and
-`leanh2`. It is not a list of everything these protocols can do. It defines
+`leandhcp`, `leantls`, `leanhttp`, `leanhttps`, `leans3`, `leans3http`,
+`leanh2`, `leanws` and `leanwshttp`. It is not a list of everything these protocols can do. It defines
 what this repository **promises to do correctly**, deliberately narrows, and
 loudly rejects.
 
@@ -58,7 +58,9 @@ The stack supports this concrete chain:
   dials nothing and speaks HTTP/2 client over our outbound connection;
 - a minimal HTTP/2 client, one request per connection, for one measured
   consumer: Stulp's push notifications through APNs, which speaks only HTTP/2
-  and requires ALPN `h2`.
+  and requires ALPN `h2`;
+- a WebSocket endpoint, server and client, only where server-sent events do
+  not do the trick (`leanws`, over `leanhttp` in `leanwshttp`).
 
 Every crate is sans-I/O: a state machine without I/O and without a clock.
 The owner supplies frames, bytes and monotonic time, and takes frames and
@@ -88,6 +90,7 @@ caller that has a choice uses `leanhttp`.
 | HTTP client | outbound HTTP/1.1, inbound 1.0/1.1, GET/HEAD redirects, response framing, header deadline, keep-alive pool keyed by scheme, host and port | fixed-length streaming upload with a strict Expect decision; compression pass-through | request chunking, automatic decompression, CONNECT/upgrade, general retry state machine |
 | leanhttps | TLS as a dialer composition (`TlsDial`, `WebDial`); SNI per connection; client certificate and fixed TLS name passed through | TLS 1.2 only through `TlsDial::with_tls12` (feature `tls12`); `WebDial` stays TLS 1.3 | a server side, any HTTP or TLS protocol of its own |
 | S3 | SigV4 and the used object operations (GET, GET to a sink, PUT, PUT from a source, HEAD, conditional PUT/DELETE, paginated LIST); one attempt per request in `leans3http` | signed calls never follow redirects; a streamed upload under a progress deadline | multipart, streaming SigV4, SigV4a, presigned URLs, IMDS/IAM, any retry inside lean |
+| leanws | RFC 6455 version 13, server and client; text and binary messages joined up to the caller's limit; ping/pong; the close handshake with checked codes and UTF-8 reasons; a bounded queue; both opening handshakes with header values checked; write, close and idle terms (`leanwshttp`) | UTF-8 checked on the whole message; outgoing messages never fragmented; one pending pong; masks from a caller seed; subprotocols only from the offer | every extension (permessage-deflate), partial-message delivery, WebSocket over HTTP/2, redirects and authentication retries in `connect`, reconnect, automatic pings, an `Origin` policy |
 | leanh2 | HTTP/2 server role on a caller-supplied connection: the client preface then SETTINGS first; 32 streams; 16 KiB frames; 64 KiB compressed and decoded headers; 64 KiB receive window per stream; atomic two-level flow control; statuses 200–599. Client: one request on stream 1 of a caller-supplied connection, bounded response | request bodies with exact Content-Length integrity; exact static HPACK matches use their index, otherwise fields are literals without indexing; syntactically valid PRIORITY accepted and ignored; a stream without a free slot gets `REFUSED_STREAM`; a client request body must fit the server's initial window | an outgoing `GOAWAY` from the server role, client pooling or more than one request per connection, listener/dialer, TLS/ALPN in this crate, `h2c` upgrade, protocol sniffing, push, CONNECT, trailing header sections with meaning, 1xx from the server role, priority state or scheduling, dynamic header compression |
 
 The table is a summary; the boundaries below are normative.
@@ -448,7 +451,8 @@ The server MUST:
 `flush` is the streaming-response seam. Without a known length, the writer
 chooses chunked framing. `hijack` is the protocol-takeover seam: the hijacker
 writes the `101` handshake and then owns bytes, framing, and lifecycle.
-Leanhttp implements neither the WebSocket handshake nor WebSocket frames.
+Leanhttp implements neither the WebSocket handshake nor WebSocket frames;
+that is `leanws`, and `leanwshttp` writes the `101` after the hijack.
 
 `claim_done` is the disconnect seam for a long-lived HTTP stream. Calling it
 transfers ownership of the read side. If the request body is incomplete, the
@@ -870,6 +874,174 @@ compression of response headers.
    before HEADERS; a `GOAWAY` that does not promise to finish stream 1 and an
    `RST_STREAM` on it are errors carrying the peer's code.
 
+## leanws and leanwshttp
+
+**Only use these when SSE doesn't do the trick.** A server that tells a
+client things uses server-sent events (`leanhttp::Exchange::stream`), and the
+client answers with ordinary requests. That is plain HTTP: it passes every
+proxy, reconnects by itself with `Last-Event-ID`, needs no state machine, no
+masking, no close handshake, and a departed reader is found by
+`reader_gone`.
+
+A WebSocket is for exactly three cases:
+
+1. **The other side dictates it.** A protocol you do not own speaks only
+   WebSocket (Twilio Media Streams, AssemblyAI streaming).
+2. **A continuous stream from the client to the server** that is no request
+   body: live audio, where a request per chunk costs a round trip and loses
+   the order.
+3. **Binary both ways at a low delay** on one connection.
+
+Not a reason: notifications, progress, a chat, a live list, "it feels more
+real-time". Those are SSE plus a POST.
+
+What you take on with a WebSocket: a connection that holds memory for as
+long as it lives (`Limits`: set them to what the protocol needs, not to the
+default), no automatic reconnect, your own liveness (`ping`, the idle term),
+your own `Origin` check when the route authenticates by cookie, and proxies
+that may cut an idle socket.
+
+`leanws` is sans-I/O: `Conn` takes bytes and gives events and bytes to
+write; `handshake` checks and writes both opening handshakes without an HTTP
+type; `frame` is the bare codec. It depends on `leancrypto` only (SHA-1 for
+the accept, SHA-256 for the masks) and carries a private fixed-size base64
+for the 16-byte key and the 20-byte accept. `leanwshttp` puts it over a
+`leanhttp` connection: `upgrade` and `refuse` for a handler, `Socket::accept`
+after the hijack, `Socket::pump`, and `connect` over any `leanhttp::Dial`
+(TLS is the dialer's, such as `leanhttps::WebDial`).
+
+The measured consumers are Spin (its runner and browser sockets) and Stulp
+(the UniFi plugin); each carries its own RFC 6455 codec on `leancrypto` and
+`leanbase64` today and migrates when it next touches its sockets. EasySupport
+(Twilio Media Streams and AssemblyAI streaming, 07-12-2026) is the consumer
+that shaped the pump; it is named here beside them, not counted among the
+six. The codec started from Spin's decoder, the pump from EasySupport's; the
+review of 07-12-2026 (findings B1-B13, R1-R8) is fixed in both.
+
+### KEEP
+
+`leanws::Conn` MUST:
+
+- refuse a frame from the wrong role (a server requires a mask, a client
+  refuses one), any RSV bit (no extension is ever negotiated), opcodes 3-7
+  and 11-15, a fragmented or longer than 125-byte control frame, a length in
+  a longer form than needed, a 64-bit length with its top bit set, a
+  continuation without a start, and a new data frame inside a fragmented
+  message, each with a close of 1002;
+- check the message limit on the frame header, before the payload arrives,
+  for a single frame and for the fragments joined (1009);
+- check text and a close reason as UTF-8 (1007);
+- accept a close with zero bytes, or with a code that may be on the wire
+  (1000-1003, 1007-1014, 3000-4999) and a UTF-8 reason; refuse one byte and
+  every other code (1002); echo the peer's code;
+- answer a ping with its payload, at the next frame boundary of the outgoing
+  queue, not behind it;
+- send nothing after its close, ignore everything after the peer's close,
+  and deliver what was whole before either;
+- on a failure, queue the close with the failure's code at the next frame
+  boundary, dropping the rest of the queue, and report the failure once;
+- bound the outgoing queue by `Limits::queued` (`SendError::Full`, the state
+  unchanged) and hold one message up to `Limits::message` inbound, unmasked
+  in place, with no read buffer that copies frames;
+- allocate fallibly everywhere (`Error::Alloc`, `SendError::Alloc`, 1011).
+
+`leanws::handshake` MUST:
+
+- accept only `GET` (case-sensitive), `Upgrade: websocket` and
+  `Connection: Upgrade` as token lists, version 13 (else 426 with
+  `Sec-WebSocket-Version: 13`) and a key of 16 bytes in canonical base64;
+  expose `Origin` and the offered subprotocols;
+- as a client, refuse before writing anything a host, path, origin, header
+  name or value with CR, LF or another control byte, a non-token name, a
+  fragment, and the headers the handshake owns;
+- as a client, require `HTTP/1.1 101`, `Upgrade: websocket`,
+  `Connection: Upgrade` and exactly one correct `Sec-WebSocket-Accept`, and
+  refuse any extension and any subprotocol it did not offer.
+
+`leanwshttp::Socket` MUST:
+
+- write the `101` as its first write and read `Hijacked::buffered` as its
+  first input;
+- never wait: one pump reads at most 64 KiB, writes what the connection
+  takes, and retries an owed flush every pump, so the tail of a TLS record
+  does not wait for the next send;
+- keep writing (and not reading) while closing, so the echo of a close is
+  written after a `Pending`;
+- run the write term from the first byte that cannot be written, reset by
+  every byte that can, the close term from the first close or failure, and
+  the idle term from the last byte read; report them through `next_deadline`;
+- end with one cause (`Gone`): closed, the peer left, the protocol, a term,
+  or the connection; deliver what was read before a broken write.
+
+`leanwshttp::connect` MUST fit the dial, the dialer's TLS, the request and
+the `101` within one deadline on the caller's clock; draw the key and the
+mask seed from caller entropy before dialling, and dial nothing without it;
+and refuse `wss://` over a dialer that does not encrypt.
+
+### ADAPT
+
+- UTF-8 is checked on the whole message after joining, not per fragment. A
+  code point split across fragments is valid; an invalid message fails when
+  it ends (Autobahn 6.4 calls this non-strict, and it is allowed).
+- Outgoing messages are never fragmented; the queue limit bounds them.
+- One pending pong: a newer ping replaces a pong that has not started
+  (RFC 6455 §5.5.3 allows answering only the latest).
+- A client derives each mask from a 16-byte caller seed with SHA-256 over
+  the seed and a counter, eight masks per block (as Hash_DRBG). There is no
+  path without a seed and no fixed mask.
+- The echo of a peer's close and a failure close go after the frame that is
+  on the wire; what was queued behind it is dropped (the peer is closing).
+- Subprotocols: the server picks the first of its own list that the client
+  offers; the client accepts only one it offered.
+- A server closes the transport once the close handshake is done; a client
+  waits for that within the close term (RFC 6455 §7.1.1).
+
+### MURDER
+
+Refused loudly where input can reach it: every extension, including
+permessage-deflate (an RSV bit is 1002, an extension in a response refuses
+the handshake); partial-message delivery; WebSocket over HTTP/2 (RFC 8441);
+redirects, authentication rounds and retries in `connect` (a 3xx or 401 is
+`Refused::Status`); reconnect; automatic pings (the owner pings); an
+`Origin` policy (exposed; the caller decides); the hand-over of a hijacked
+connection to its owner, the outside dial and its address rules (the
+caller's, next to its other dial code).
+
+### Deviations from the RFC
+
+- Close codes 1012-1014 are accepted: RFC 6455 §7.4.1 stops at 1011, the
+  IANA registry added Service Restart, Try Again Later and Bad Gateway, and
+  current Autobahn accepts them.
+- RFC 6455 §5.3 asks for a fresh mask "from a strong source of entropy" per
+  frame; the masks come from a SHA-256 stream over 16 bytes of such entropy,
+  so a pong or an echo that arises inside `receive` needs no entropy call
+  and can never go out with a fixed mask.
+
+### Change rule, filled in: WebSocket in lean
+
+1. **Consumers.** Spin and Stulp each carry an RFC 6455 codec; EasySupport
+   needs one for Twilio Media Streams and AssemblyAI. A review of
+   EasySupport's file (07-12-2026) found thirteen defects, among them text
+   never checked as UTF-8, no close on a protocol error, the echo of a close
+   lost under a `Pending` write, a flush never retried, a write term that
+   never fires on a non-blocking connection, and unbounded pongs.
+2. **Smallest contract.** Two crates in the `leans3`/`leans3http` shape: the
+   protocol without I/O, and its composition over `leanhttp` only. Spin's
+   stricter codec plus EasySupport's pump.
+3. **Tests.** The Autobahn groups 1-7 and 9 as bytes against `Conn`
+   (payload sizes, pings, RSV bits, reserved opcodes, fragmentation, UTF-8,
+   close codes and payloads, limits), any split of a byte stream, the queue
+   bound and compaction, pong coalescing at a frame boundary, the close in
+   every order, client masks, both handshakes with CR/LF refusal; in
+   `leanwshttp` the seam through `leanhttp::serve` and a hijack, the echo
+   after `Pending`, the owed flush, the write, close and idle terms on a
+   hand-moved clock, the one deadline of `connect`, entropy failure before
+   the dial, and one round trip over real TCP.
+4. **Decision.** The matrix row and the boundaries above (Derek,
+   07-12-2026).
+5. **Hard rejection.** Every peer violation in KEEP ends the connection with
+   a named error, a close with its code, and bounded memory.
+
 ## Consumer obligations
 
 The core stays small only if consumers do not rebuild each seam halfway:
@@ -907,6 +1079,15 @@ The core stays small only if consumers do not rebuild each seam halfway:
   for every bound UDPv6 port;
 - a consumer explicitly joins every application multicast group; opening an
   IPv6 UDP socket does not by itself join `ff02::fb`;
+- a WebSocket is used only where SSE does not do the trick (see leanws);
+  its owner sets `Limits` per route to what the protocol needs, pumps on a
+  wake, after a send and at `next_deadline`, pings when it wants liveness,
+  checks `Origin` before the hijack when the route authenticates by cookie,
+  and gives `leanwshttp::Socket` a connection that never blocks (`Pending`
+  or a result: on a host a non-blocking `TcpConn`, not a blocking socket
+  with a read term);
+- `leanwshttp::connect` gets 32 bytes of real entropy per call; a caller
+  without entropy does not connect;
 - consumers build against a published lean tag. A `[patch]` to a local path
   is development tooling, not release proof.
 
@@ -957,6 +1138,15 @@ configuration push is read to its exact end and acknowledged, and closing
 the transport leaves no stuck task or stream. Record the edge region, date,
 candidate commits, file digest, and outcomes; the token is never written to
 this repository.
+
+### leanws real-peer gate
+
+Before tagging a change to leanws framing, the close handshake, or the
+`leanwshttp` pump, run the Autobahn fuzzing client once against a host
+example server built from the candidate (groups 1-7 and 9 pass, 6.4 may be
+non-strict, 12 and 13 are out of scope), plus one real Twilio media stream
+and one AssemblyAI session from EasySupport. Record the date, the candidate
+commit and the outcome.
 
 ### IPv6 hardware gate
 
