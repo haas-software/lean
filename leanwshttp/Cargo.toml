@@ -1,0 +1,15 @@
+[package]
+name = "leanwshttp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Een compositie: leanws over leanhttp, en niets anders."
+
+[dependencies]
+leanhttp = { path = "../leanhttp" }
+leanws = { path = "../leanws" }
+
+[lints]
+workspace = true
