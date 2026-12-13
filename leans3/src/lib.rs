@@ -820,7 +820,7 @@ impl Client {
         prefix: &str,
         max: usize,
     ) -> Result<(Vec<String>, bool)> {
-        self.list_inner(t, prefix, max, false, false).await
+        self.list_inner(t, prefix, "", max, false, false).await
     }
 
     /// De eerste pagina van [`Client::list`] in precies één verzoek: hoogstens
@@ -832,7 +832,26 @@ impl Client {
         prefix: &str,
         max: usize,
     ) -> Result<(Vec<String>, bool)> {
-        self.list_inner(t, prefix, max, false, true).await
+        self.list_inner(t, prefix, "", max, false, true).await
+    }
+
+    /// De eerste pagina van [`Client::list_directories`] in precies één
+    /// verzoek, vanaf de eerste kindprefix ná `after` (`start-after`; leeg is
+    /// vanaf het begin): hoogstens `max` prefixen (en hoogstens 1.000), met
+    /// de vlag waar als de dienst zegt dat er meer is. `after` is een
+    /// sleutel, geen prefix: wie een grote map in stappen doorloopt en de
+    /// kindprefix `a/b/` gehad heeft, geeft `a/b0` mee (het teken na `/`),
+    /// anders komt `a/b/` met zijn overige sleutels opnieuw. Een dienst die
+    /// `start-after` negeert, geeft dezelfde pagina opnieuw: de aanroeper
+    /// toetst dat de eerste prefix na de vorige komt.
+    pub async fn list_directories_first<T: Transport>(
+        &self,
+        t: &mut T,
+        prefix: &str,
+        after: &str,
+        max: usize,
+    ) -> Result<(Vec<String>, bool)> {
+        self.list_inner(t, prefix, after, max, true, true).await
     }
 
     /// Somt directe kindprefixen op met S3's delimiter, zonder de onderliggende objectsleutels.
@@ -842,13 +861,14 @@ impl Client {
         prefix: &str,
         max: usize,
     ) -> Result<(Vec<String>, bool)> {
-        self.list_inner(t, prefix, max, true, false).await
+        self.list_inner(t, prefix, "", max, true, false).await
     }
 
     async fn list_inner<T: Transport>(
         &self,
         t: &mut T,
         prefix: &str,
+        after: &str,
         max: usize,
         directories: bool,
         once: bool,
@@ -860,7 +880,9 @@ impl Client {
         let mut token = String::new();
         loop {
             let ask = (max - keys.len()).min(listparse::MAX_PAGE_KEYS);
-            let page = self.list_page(t, prefix, &token, directories, ask).await?;
+            let page = self
+                .list_page(t, prefix, &token, after, directories, ask)
+                .await?;
             // Een delimiterpagina kan alleen losse objecten bevatten. Ook die
             // pagina levert voortgang, hoewel de caller alleen prefixen krijgt.
             let progressed = !page.keys.is_empty() || !page.prefixes.is_empty();
@@ -904,6 +926,7 @@ impl Client {
         t: &mut T,
         prefix: &str,
         token: &str,
+        after: &str,
         directories: bool,
         max_keys: usize,
     ) -> Result<listparse::ListPage> {
@@ -934,6 +957,10 @@ impl Client {
         if !prefix.is_empty() {
             push_str(&mut url.query, "&prefix=")?;
             sigv4::uri_escape(&mut url.query, prefix.as_bytes(), true)?;
+        }
+        if !after.is_empty() {
+            push_str(&mut url.query, "&start-after=")?;
+            sigv4::uri_escape(&mut url.query, after.as_bytes(), true)?;
         }
         let mut resp = self
             .send(

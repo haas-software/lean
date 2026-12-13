@@ -1143,3 +1143,20 @@ fn list_first_is_een_verzoek() {
     assert_eq!((keys.len(), truncated), (1, true));
     assert_eq!(t.seen.borrow().len(), 1);
 }
+
+/// Een grote map in stappen: één verzoek per pagina, vanaf de prefix na de
+/// vorige, met de volle paginamaat.
+#[test]
+fn list_directories_first_begint_na_de_vorige_prefix() {
+    let mut t = mock(|seen| {
+        assert_eq!(seen.query("delimiter"), "/");
+        assert_eq!(seen.query("max-keys"), "1000");
+        assert_eq!(seen.query("start-after"), "gen/b/");
+        ok(b"<ListBucketResult><IsTruncated>true</IsTruncated>\
+<NextContinuationToken>verder</NextContinuationToken>\
+<CommonPrefixes><Prefix>gen/c/</Prefix></CommonPrefixes></ListBucketResult>")
+    });
+    let found = block_on(klant().list_directories_first(&mut t, "gen/", "gen/b/", 1000)).unwrap();
+    assert_eq!(found, (vec!["gen/c/".to_string()], true));
+    assert_eq!(t.seen.borrow().len(), 1);
+}
