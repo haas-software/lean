@@ -806,7 +806,12 @@ impl Client {
 
     /// Geeft de sleutels met `prefix` in de lexicale volgorde van S3 en volgt
     /// de paginering. `max` begrenst het resultaat en moet positief zijn; de
-    /// vlag is waar als de cap bereikt werd terwijl er meer was. Groottes en
+    /// vlag is waar als de cap bereikt werd terwijl er meer was.
+    ///
+    /// Elke pagina vraagt hoogstens wat nog ontbreekt (`max-keys`, hoogstens
+    /// 1.000): een dienst die volle pagina's geeft, krijgt `max / 1.000`
+    /// verzoeken, naar boven afgerond. Wie precies één verzoek wil, neemt
+    /// [`Client::list_first`]. Groottes en
     /// datums vallen weg, want de huidige gebruikers hebben alleen een
     /// sleutelkaart nodig.
     pub async fn list<T: Transport>(
@@ -815,7 +820,19 @@ impl Client {
         prefix: &str,
         max: usize,
     ) -> Result<(Vec<String>, bool)> {
-        self.list_inner(t, prefix, max, false).await
+        self.list_inner(t, prefix, max, false, false).await
+    }
+
+    /// De eerste pagina van [`Client::list`] in precies één verzoek: hoogstens
+    /// `max` sleutels (en hoogstens 1.000), met de vlag waar als de dienst
+    /// zegt dat er meer is. Voor wie zijn aantal calls moet kennen.
+    pub async fn list_first<T: Transport>(
+        &self,
+        t: &mut T,
+        prefix: &str,
+        max: usize,
+    ) -> Result<(Vec<String>, bool)> {
+        self.list_inner(t, prefix, max, false, true).await
     }
 
     /// Somt directe kindprefixen op met S3's delimiter, zonder de onderliggende objectsleutels.
@@ -825,7 +842,7 @@ impl Client {
         prefix: &str,
         max: usize,
     ) -> Result<(Vec<String>, bool)> {
-        self.list_inner(t, prefix, max, true).await
+        self.list_inner(t, prefix, max, true, false).await
     }
 
     async fn list_inner<T: Transport>(
@@ -834,6 +851,7 @@ impl Client {
         prefix: &str,
         max: usize,
         directories: bool,
+        once: bool,
     ) -> Result<(Vec<String>, bool)> {
         if max == 0 {
             return Err(Error::ListMaxZero);
@@ -841,7 +859,8 @@ impl Client {
         let mut keys: Vec<String> = Vec::new();
         let mut token = String::new();
         loop {
-            let page = self.list_page(t, prefix, &token, directories).await?;
+            let ask = (max - keys.len()).min(listparse::MAX_PAGE_KEYS);
+            let page = self.list_page(t, prefix, &token, directories, ask).await?;
             // Een delimiterpagina kan alleen losse objecten bevatten. Ook die
             // pagina levert voortgang, hoewel de caller alleen prefixen krijgt.
             let progressed = !page.keys.is_empty() || !page.prefixes.is_empty();
@@ -863,6 +882,9 @@ impl Client {
             if !page.is_truncated {
                 return Ok((keys, false));
             }
+            if once {
+                return Ok((keys, true));
+            }
             if page.next_token.is_empty() {
                 return Err(Error::ListMissingToken);
             }
@@ -883,6 +905,7 @@ impl Client {
         prefix: &str,
         token: &str,
         directories: bool,
+        max_keys: usize,
     ) -> Result<listparse::ListPage> {
         let mut url = self.bucket_url()?;
         // De query staat meteen in canonieke vorm, gesorteerd op sleutel; dan
@@ -895,7 +918,19 @@ impl Client {
         if directories {
             push_str(&mut url.query, "delimiter=%2F&")?;
         }
-        push_str(&mut url.query, "list-type=2")?;
+        push_str(&mut url.query, "list-type=2&max-keys=")?;
+        let mut digits = [0u8; 4];
+        let mut n = max_keys.min(listparse::MAX_PAGE_KEYS);
+        let mut at = digits.len();
+        while at > 0 && (n > 0 || at == digits.len()) {
+            at -= 1;
+            digits[at] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        push_str(
+            &mut url.query,
+            core::str::from_utf8(&digits[at..]).map_err(|_| Error::OutOfMemory)?,
+        )?;
         if !prefix.is_empty() {
             push_str(&mut url.query, "&prefix=")?;
             sigv4::uri_escape(&mut url.query, prefix.as_bytes(), true)?;

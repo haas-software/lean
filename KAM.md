@@ -669,6 +669,9 @@ These invariants apply:
   (4 KiB), so an ordinary miss or CAS race does not destroy the connection;
 - buffered `get` has a fixed 4 MiB allocation cap (`MAX_BUFFERED_GET`) and
   fails above it; larger objects use `get_to`/`put_from`;
+- each LIST page asks for at most what is still missing (`max-keys`, at most
+  1,000); `list_first` is the first page in exactly one request, for a
+  caller that must know its number of calls;
 - each LIST page is limited to 4 MiB, 1,000 keys, 1,024 bytes per key, and
   16 KiB per continuation token; `list` requires a positive result cap and
   rejects an empty-progress page or an unchanged continuation token;

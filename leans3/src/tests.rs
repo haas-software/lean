@@ -628,6 +628,9 @@ fn list_pagineert_met_token() {
         assert_eq!(s.query("list-type"), "2");
         assert_eq!(s.query("prefix"), "apps/c/j/");
     }
+    // Elke pagina vraagt wat nog ontbreekt, nooit meer dan de cap.
+    assert_eq!(seen[0].query("max-keys"), "10");
+    assert_eq!(seen[1].query("max-keys"), "8");
     assert_eq!(seen[0].query("continuation-token"), "");
     assert_eq!(seen[1].query("continuation-token"), "page2");
 }
@@ -1124,4 +1127,19 @@ fn get_to_all_overlaps_and_keeps_each_reply_in_place() {
     let log = log.borrow();
     assert!(log[..3].iter().all(|l| l.starts_with("start")), "{log:?}");
     assert!(log[3..].iter().all(|l| l.starts_with("end")), "{log:?}");
+}
+
+/// De eerste pagina in precies één verzoek, ook als de dienst een kleinere
+/// pagina geeft dan gevraagd: de aanroeper kent zijn aantal calls.
+#[test]
+fn list_first_is_een_verzoek() {
+    let mut t = mock(|seen| {
+        assert_eq!(seen.query("max-keys"), "1000");
+        ok(b"<ListBucketResult><IsTruncated>true</IsTruncated>\
+<NextContinuationToken>verder</NextContinuationToken>\
+<Contents><Key>k1</Key></Contents></ListBucketResult>")
+    });
+    let (keys, truncated) = block_on(klant().list_first(&mut t, "", 1500)).unwrap();
+    assert_eq!((keys.len(), truncated), (1, true));
+    assert_eq!(t.seen.borrow().len(), 1);
 }
