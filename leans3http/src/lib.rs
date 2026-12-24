@@ -340,8 +340,9 @@ impl leanhttp::AsyncRead for Upload<'_> {
 /// Een S3-antwoord waarvan de body nog op de verbinding staat.
 ///
 /// Lezen haalt hem van de verbinding; na de laatste byte gaat de verbinding
-/// terug in de pool. Wie loslaat voor het einde, sluit hem.
-pub struct Reply<C, K> {
+/// terug in de pool. Loslaten kan ook: een antwoord dat af is (een 204 heeft
+/// geen body om te lezen) geeft zijn verbinding dan terug, elk ander sluit hem.
+pub struct Reply<C: leanhttp::Conn, K: Clock> {
     status: u16,
     reason: String,
     header: Header,
@@ -352,6 +353,28 @@ pub struct Reply<C, K> {
     progress: Duration,
     target: String,
     observer: Option<Rc<RefCell<Observer>>>,
+}
+
+impl<C: leanhttp::Conn, K: Clock> Reply<C, K> {
+    /// Legt de verbinding van een antwoord dat af is terug voor de pool; een
+    /// onaf antwoord valt en sluit de zijne.
+    fn give_back(&mut self) {
+        if let Some(body) = self.body.take()
+            && let Some((addr, conn)) = body.into_reusable()
+            && !addr.is_empty()
+            && let Ok(mut returned) = self.returned.try_borrow_mut()
+            && returned.try_reserve(1).is_ok()
+        {
+            let at = self.clock.now();
+            returned.push(Back { addr, conn, at });
+        }
+    }
+}
+
+impl<C: leanhttp::Conn, K: Clock> Drop for Reply<C, K> {
+    fn drop(&mut self) {
+        self.give_back();
+    }
 }
 
 impl<C: leanhttp::Conn, K: Clock + Unpin> leans3::AsyncRead for Reply<C, K> {
@@ -367,16 +390,7 @@ impl<C: leanhttp::Conn, K: Clock + Unpin> leans3::AsyncRead for Reply<C, K> {
         match body.poll_read(cx, buf) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(0)) => {
-                if let Some(body) = this.body.take()
-                    && let Some((addr, conn)) = body.into_reusable()
-                    && !addr.is_empty()
-                    && let Ok(mut returned) = this.returned.try_borrow_mut()
-                {
-                    let at = this.clock.now();
-                    if returned.try_reserve(1).is_ok() {
-                        returned.push(Back { addr, conn, at });
-                    }
-                }
+                this.give_back();
                 Poll::Ready(Ok(0))
             }
             Poll::Ready(Ok(n)) => {

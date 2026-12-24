@@ -363,3 +363,51 @@ fn a_body_above_the_old_buffer_limit_streams_and_counts() {
     assert_eq!(body, b"hello");
     assert_eq!(net.dials.get(), 1);
 }
+
+/// Een antwoord zonder body (S3 geeft 204 op een DELETE) wordt door leans3
+/// niet gelezen: de verbinding komt terug bij het loslaten. Zonder dat kreeg
+/// elke DELETE van een opruimronde zijn eigen verbinding, handshake en
+/// DNS-vraag (24-12-2026, HOPOS_MASQ_SLOT_FULL op de M6).
+#[test]
+fn a_delete_without_a_body_gives_its_connection_back() {
+    const GONE: &[u8] = b"HTTP/1.1 204 No Content\r\n\r\n";
+    let net = net(vec![vec![
+        Turn::Answer(GONE),
+        Turn::Answer(GONE),
+        Turn::Answer(OK),
+    ]]);
+    let mut http = Http::new(net.clone(), Still::default());
+    let options = leans3::DeleteOptions::default();
+    block_on(client().delete(&mut http, "data/a", &options)).unwrap();
+    block_on(client().delete(&mut http, "data/b", &options)).unwrap();
+    let (body, _) = block_on(client().get(&mut http, "data/c")).unwrap();
+    assert_eq!((body.as_slice(), net.dials.get()), (&b"hello"[..], 1));
+}
+
+/// Loslaten geeft alleen een verbinding terug waarvan het antwoord af is: met
+/// een ongelezen body, of als de server wil sluiten, valt zij.
+#[test]
+fn an_unfinished_or_closing_answer_never_returns_its_connection() {
+    const LAST: &[u8] = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    let request = |http: &mut Http<Net, Still>| {
+        let request = Request {
+            method: "GET",
+            https: false,
+            host: "s3.example.test",
+            target: "/b/data/a",
+            headers: &[],
+            body: Body::None,
+        };
+        drop(block_on(leans3::Transport::send(http, request)).unwrap());
+    };
+    let net = net(vec![
+        vec![Turn::Answer(OK)],
+        vec![Turn::Answer(LAST)],
+        vec![Turn::Answer(OK)],
+    ]);
+    let mut http = Http::new(net.clone(), Still::default());
+    for dials in 1..=3 {
+        request(&mut http);
+        assert_eq!(net.dials.get(), dials);
+    }
+}

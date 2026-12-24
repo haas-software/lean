@@ -702,9 +702,10 @@ L2, 2026-11-01). The deadlines run on a caller `Clock`:
   reads, re-arming the progress timeout after every read, so a download may
   last as long as it keeps moving.
 
-After the last byte the connection returns to the pool without an await; a
-reply dropped early closes its connection. An optional per-target byte
-observer counts bytes as they arrive.
+After the last byte the connection returns to the pool without an await. A
+reply without a body (S3's 204 to a DELETE) is never read and returns its
+connection when dropped; any other reply dropped early closes it. An
+optional per-target byte observer counts bytes as they arrive.
 
 ### Change rule, filled in: parallel streams
 
