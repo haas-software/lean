@@ -4,35 +4,35 @@ version = 4
 
 [[package]]
 name = "leanbase64"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leancookie"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leancrypto"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leandhcp"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leanelf"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leanh2"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leanhttp"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leanhttps"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "leanhttp",
  "leantls",
@@ -40,22 +40,22 @@ dependencies = [
 
 [[package]]
 name = "leannet"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leanrand"
-version = "3.3.1"
+version = "3.3.2"
 
 [[package]]
 name = "leans3"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "leancrypto",
 ]
 
 [[package]]
 name = "leans3http"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "leanhttp",
  "leans3",
@@ -63,21 +63,21 @@ dependencies = [
 
 [[package]]
 name = "leantls"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "leancrypto",
 ]
 
 [[package]]
 name = "leanws"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "leancrypto",
 ]
 
 [[package]]
 name = "leanwshttp"
-version = "3.3.1"
+version = "3.3.2"
 dependencies = [
  "leanhttp",
  "leanws",
